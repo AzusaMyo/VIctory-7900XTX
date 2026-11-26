@@ -1080,18 +1080,7 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        if let Some(desc) = adapter.as_ref().and_then(|a| a.GetDesc1().ok()) {
-            let name = String::from_utf16_lossy(&desc.Description);
-            tracing::info!(
-                adapter = name.trim_end_matches('\0'),
-                vendor = format_args!("{:#06x}", desc.VendorId),
-                device = format_args!("{:#06x}", desc.DeviceId),
-                vram_mb = desc.DedicatedVideoMemory >> 20,
-                "host D3D12 adapter"
-            );
-        }
-        tracing::info!("host D3D12 device ready");
-        Ok(Host {
+        let host = Host {
             device,
             queue,
             fence,
@@ -1108,7 +1097,23 @@ fn create() -> windows::core::Result<Host> {
             adapter,
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
-        })
+        };
+        if let Some(desc) = host.adapter.as_ref().and_then(|a| a.GetDesc1().ok()) {
+            let name = String::from_utf16_lossy(&desc.Description);
+            let driver = host.driver() as u64;
+            let [a, b, c, d] = [48, 32, 16, 0].map(|shift| (driver >> shift) & 0xffff);
+            let driver_version = if driver == 0 { "unknown".to_owned() } else { format!("{a}.{b}.{c}.{d}") };
+            tracing::info!(
+                adapter = name.trim_end_matches('\0'),
+                vendor = format_args!("{:#06x}", desc.VendorId),
+                device = format_args!("{:#06x}", desc.DeviceId),
+                vram_mb = desc.DedicatedVideoMemory >> 20,
+                driver_version = %driver_version,
+                "host D3D12 adapter"
+            );
+        }
+        tracing::info!("host D3D12 device ready");
+        Ok(host)
     }
 }
 
@@ -9136,6 +9141,7 @@ struct Meter {
     copy_stats_frames: u64,
     drawn: u64,
     logged: std::time::Instant,
+    benchmark: Option<crate::frame::benchmark::Presents>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
 }
@@ -9151,6 +9157,7 @@ impl Meter {
             copy_stats_frames: 0,
             drawn: crate::draw::drawn(),
             logged: now,
+            benchmark: crate::switch::on("VICTORY_BENCHMARK").then(crate::frame::benchmark::Presents::default),
             caption: None,
         }
     }
@@ -9186,7 +9193,11 @@ impl Meter {
         {
             self.copy_stats_frames += 1;
         }
-        let elapsed = self.since.elapsed();
+        let now = std::time::Instant::now();
+        if let Some(benchmark) = &mut self.benchmark {
+            benchmark.record(now);
+        }
+        let elapsed = now.duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
         }
@@ -9195,15 +9206,17 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
-        (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
+        (self.since, self.frames, self.drawn) = (now, 0, drawn);
         // The lines (every second, and more every 5 s: sorting, system
         // calls, some forty lines written) are made by a thread of ours
         // ([`meter_lines`]), not by the presenting thread, the lane: about
         // 3 ms each second there (run ask-1), and 30 ms each 5 s (lane2-0).
         // Their counters are taken there, a moment after the frames counted.
-        let five = self.logged.elapsed() >= std::time::Duration::from_secs(5);
+        let five = now.duration_since(self.logged) >= std::time::Duration::from_secs(5);
+        let mut benchmark_samples = None;
         if five {
-            self.logged = std::time::Instant::now();
+            self.logged = now;
+            benchmark_samples = self.benchmark.as_mut().map(|benchmark| benchmark.take());
         }
         #[cfg(feature = "diagnostics")]
         let copy_stats_frames = if five { std::mem::take(&mut self.copy_stats_frames) as f64 } else { 0.0 };
@@ -9233,6 +9246,9 @@ impl Meter {
             late_line(frames);
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
+            if let Some(samples) = benchmark_samples {
+                crate::frame::benchmark::log(samples);
+            }
             upq::line(frames);
             rec::line(frames);
             #[cfg(feature = "diagnostics")]

@@ -298,6 +298,71 @@ mod pace {
     }
 }
 
+#[cfg(any(windows, test))]
+pub(crate) mod benchmark {
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    pub(crate) struct Presents {
+        last: Option<Instant>,
+        intervals: Vec<Duration>,
+    }
+
+    impl Presents {
+        pub(crate) fn record(&mut self, now: Instant) {
+            if let Some(last) = self.last.replace(now) {
+                self.intervals.push(now.duration_since(last));
+            }
+        }
+
+        pub(crate) fn take(&mut self) -> Vec<Duration> {
+            std::mem::take(&mut self.intervals)
+        }
+    }
+
+    fn summary(samples: &mut [Duration]) -> Option<([f64; 3], f64)> {
+        let n = samples.len();
+        if n == 0 {
+            return None;
+        }
+        samples.sort_unstable();
+        let percentiles = [50, 95, 99].map(|p| samples[(n * p).div_ceil(100) - 1].as_secs_f64() * 1000.0);
+        let on_budget = samples.partition_point(|sample| *sample <= Duration::from_nanos(33_333_333));
+        Some((percentiles, 100.0 * (n - on_budget) as f64 / n as f64))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn log(mut samples: Vec<Duration>) {
+        if let Some(([p50, p95, p99], over_budget)) = summary(&mut samples) {
+            tracing::info!(
+                samples = samples.len(),
+                p50_ms = format_args!("{p50:.2}"),
+                p95_ms = format_args!("{p95:.2}"),
+                p99_ms = format_args!("{p99:.2}"),
+                over_30fps_budget_pct = format_args!("{over_budget:.1}"),
+                "benchmark: intervals between successful presents"
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn benchmark_uses_nearest_rank_and_keeps_intervals_across_reports() {
+        let mut presents = Presents::default();
+        let mut now = Instant::now();
+        presents.record(now);
+        assert!(summary(&mut presents.take()).is_none());
+        for ms in (1..=100).rev() {
+            now += Duration::from_millis(ms);
+            presents.record(now);
+        }
+        assert_eq!(summary(&mut presents.take()), Some(([50.0, 95.0, 99.0], 67.0)));
+        now += Duration::from_nanos(33_333_333);
+        presents.record(now);
+        assert_eq!(summary(&mut presents.take()).unwrap().1, 0.0);
+    }
+}
+
 /// Device method: no statistics are kept, so none are returned.
 pub(crate) extern "system" fn statistics(
     _: This,

@@ -85,6 +85,7 @@ scripts\play.ps1 -Exe <path of your copy's executable>
 
 `scripts\play.ps1 -Safe` leaves out the newest, faster ways; try it first when
 something is wrong. `-RayTracing` turns the title's ray-traced indirect light on.
+`-Console series-s` selects the Series S profile. Normal launches default to Series X.
 
 On a hybrid-graphics PC, the runtime and offline pipeline checks prefer a
 high-performance adapter with Shader Model 6.6. The runtime logs its adapter
@@ -103,6 +104,29 @@ target\diag\victory.exe warm --used                     # pipelines earlier runs
 Commands, debugging switches and upstream's own description:
 [docs/README-fxceless.md](docs/README-fxceless.md). Every `VICTORY_...` switch is
 described in a comment where it is read.
+
+## Benchmark preset
+
+```powershell
+scripts\play.ps1 -Exe <path of your copy's executable> -Benchmark *>&1 |
+    Tee-Object -FilePath "$env:TEMP\victory-series-s.txt"
+```
+
+`-Benchmark` selects Series S and enables renderer patches 1, 2, 5, 6 and 7 with
+ray tracing off by default. It also skips the diagnostic memory-map walk during
+timing. `-Safe` leaves out the five patches, `-Console` and `-RayTracing` select
+the profile and ray tracing, and `-More` overrides individual switches. For
+example, add `-Console series-x -More @{VICTORY_OUTPUT='1920x1080'}` to compare
+Series X at 1080p under the same renderer settings.
+
+The launcher prints the selected build, profile and switches. The runtime logs
+the adapter, driver version and swap-chain resolution. Every five seconds or
+so, the benchmark reports p50, p95, p99 and the share of intervals above the
+30 fps budget (33.33 ms) from consecutive successful presents. The existing
+`the card's clock per frame` line reports average GPU queue idle time. Compare
+complete windows from the same route, starting at the same checkpoint. Record
+whether the pipeline cache is cold or warm, and repeat the route with the same
+settings once the cache is warm.
 
 ## What is different here
 
